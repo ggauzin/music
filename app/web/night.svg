@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0d2a22"/><stop offset=".46" stop-color="#1f5a45"/><stop offset=".66" stop-color="#4f9a78"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#2c6e55"/><stop offset=".6" stop-color="#13392d"/><stop offset="1" stop-color="#0a1f18"/>
+    </linearGradient>
+    <filter id="grain">
+      <feTurbulence baseFrequency=".7" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <filter id="rough" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence baseFrequency=".07 .16" numOctaves="5" result="cloud"/>
+      <feDisplacementMap in="SourceGraphic" in2="cloud" scale="14"/>
+    </filter>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h400v400H0z"/>
+  <circle cx="226" cy="142" r="79" fill="#d9f7e6"/>
+  <path fill="url(#sea)" d="M0 229h400v171H0z"/>
+  <g filter="url(#rough)">
+    <path fill="#2f7a5c" d="M-20 240V84l56 33 17 21 24-5 35 33 25-2 37 26 15 1 36 27 36-32 19 5 38-42 32-8 66-64v164z"/>
+    <path fill="#215a45" d="M-20 240V94l49 38 29 10 5 23 43-2 54 46 32 10 33 22 33-11 13-27 21 1 40-20 32-51 49-18v123z"/>
+    <path fill="#163f31" d="M-16 248V131l39 10 26 45 39-2 67 43 26 5 20 17zM261 248l25-16 17-28 26 6 24-33 53-33v104z"/>
+    <path fill="#0f2a21" d="M-20 258V146l32 23 26 26 20-3 29 12 23 27 28 5 39 21zM275 256l43-22 12-19 18-3 47-51 17 92z"/>
+    <path fill="#0b1d17" d="M-14 186l38 23 58 16 21 29 18 2 32 23-167 4zM232 290l57-29 33-3 31-31 60-27v86z"/>
+    <path fill="#07130f" d="M-10 227l41 23 29-1 48 36 36 9 44 31 30 9 66-25 46-9 13-24 64-35v177H-10z"/>
+    <path fill="#bff0d4" d="M225 241l22 4-28 4 22 5-12 3 19 5-27 3 15 5-33 4 22-6-12-5 9-5-8-4 9-4-13-3z"/>
+  </g>
+  <path fill="#050d0a" d="M0 357h400v43H0z"/>
+  <path fill="#0d221a" d="M105 85q9-2 15 3 2-6 10-8-6 4-9 12-6-5-16-7m35 16q5-2 11 2 4-5 9-5-6 3-9 8-4-4-11-5"/>
+  <path filter="url(#grain)" opacity=".42" style="mix-blend-mode:overlay" d="M0 0h400v400H0z"/>
+</svg>

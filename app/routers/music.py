@@ -102,6 +102,7 @@ async def removals(db: AsyncSession = Depends(get_db)) -> list[dict]:
             "track_id": r.track_id,
             "name": r.track.name,
             "artists": r.track.artist_names,
+            "image_url": r.track.image_url,
             "removed_from": r.removed_from,
             "score": r.score,
             "removed_at": r.removed_at,

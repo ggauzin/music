@@ -26,7 +26,7 @@ export function trend(values, id) {
 
 function gradient(id) {
   return `<defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1">
-    <stop stop-color="#ff762b" stop-opacity=".33"/><stop offset="1" stop-color="#ff8c43" stop-opacity=".025"/>
+    <stop style="stop-color:var(--accent)" stop-opacity=".32"/><stop offset="1" style="stop-color:var(--accent)" stop-opacity="0"/>
   </linearGradient></defs>`
 }
 
