@@ -99,3 +99,52 @@ async def test_prune_endpoint_dry_run(client, db, fake_spotify):
     plan = (await client.post("/api/v1/skips/prune", headers=H, json={})).json()
     assert plan["dry_run"] is True and plan["actions"][0]["remove_from"] == ["library"]
     assert fake_spotify.calls == []
+
+
+async def test_dashboard_and_assets_are_public_but_data_is_private(client):
+    page = await client.get("/")
+    assert page.status_code == 200 and "Tempo" in page.text
+    for filename in ("app.js", "charts.js", "demo.js", "views.js", "style.css", "dm-sans.woff2", "tempo.svg", "sunset.svg"):
+        asset = await client.get("/assets/" + filename)
+        assert asset.status_code == 200 and asset.content
+        assert b"test-key" not in asset.content
+    assert (await client.get("/api/v1/auth/status")).status_code == 401
+    assert (await client.get("/api/v1/auth/status", headers=H)).json()["timezone"] == "UTC"
+
+
+async def test_dashboard_starts_spotify_authorization_with_header(client):
+    from urllib.parse import parse_qs, urlparse
+
+    path = "/api/v1/auth/spotify/authorize"
+    assert (await client.post(path)).status_code == 401
+    response = await client.post(path, headers=H)
+    assert response.status_code == 200
+    url = response.json()["url"]
+    assert url.startswith("https://accounts.spotify.com/authorize?")
+    assert "test-key" not in url
+    params = parse_qs(urlparse(url).query)
+    assert params["client_id"] == ["cid"] and params["state"]
+
+
+async def test_calendar_stats_match_chart_and_keep_rolling_default(client, db, monkeypatch):
+    from app.services import habits
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 2, 10, 12, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(habits, "datetime", Clock)
+    now = Clock.now(timezone.utc)
+    for i, hours in enumerate([1, 16]):
+        await add_play(db, track_item(str(i)), "completed", now - timedelta(hours=hours))
+
+    async def get(path):
+        return (await client.get("/api/v1/stats/" + path, headers=H)).json()
+
+    today = (await get("daily?days=1"))[0]
+    assert (await get("summary?days=1"))["plays"] == 2
+    summary = await get("summary?days=1&calendar_days=true")
+    grid = await get("heatmap?days=1&calendar_days=true")
+    assert summary["plays"] == today["plays"] == 1
+    assert summary["minutes"] == today["minutes"] == sum(map(sum, grid["minutes"]))

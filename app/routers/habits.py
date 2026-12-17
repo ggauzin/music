@@ -12,9 +12,11 @@ router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key)], ta
 
 
 @router.get("/stats/summary")
-async def summary(days: int = Query(7, ge=1, le=3650), db: AsyncSession = Depends(get_db)) -> dict:
+async def summary(
+    days: int = Query(7, ge=1, le=3650), calendar_days: bool = False, db: AsyncSession = Depends(get_db)
+) -> dict:
     """Minutes, plays, skip rate, new artists, diversity, novelty, sessions, top artists/tracks/genres."""
-    return await habits.summary(db, days)
+    return await habits.summary(db, days, calendar_days=calendar_days)
 
 
 @router.get("/stats/daily")
@@ -23,8 +25,10 @@ async def daily(days: int = Query(30, ge=1, le=730), db: AsyncSession = Depends(
 
 
 @router.get("/stats/heatmap")
-async def heatmap(days: int = Query(90, ge=1, le=730), db: AsyncSession = Depends(get_db)) -> dict:
-    return {"rows": "weekday (0=Monday)", "cols": "hour", "minutes": await habits.heatmap(db, days)}
+async def heatmap(
+    days: int = Query(90, ge=1, le=730), calendar_days: bool = False, db: AsyncSession = Depends(get_db)
+) -> dict:
+    return {"rows": "weekday (0=Monday)", "cols": "hour", "minutes": await habits.heatmap(db, days, calendar_days=calendar_days)}
 
 
 @router.get("/stats/streaks")

@@ -44,12 +44,22 @@ async def spotify_callback(code: str | None = None, state: str = "", error: str 
     return RedirectResponse(f"{get_settings().frontend_url}?spotify=connected&user={auth.display_name or auth.user_id}")
 
 
+@router.post("/auth/spotify/authorize", tags=["auth"])
+async def spotify_authorize(db: AsyncSession = Depends(get_db)) -> dict:
+    """Let the dashboard start OAuth with its API key in a header."""
+    settings = get_settings()
+    if not settings.spotify_client_id or not settings.spotify_client_secret:
+        raise HTTPException(503, "Configure SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET on the server first.")
+    return {"url": await get_spotify().authorize_url(db)}
+
+
 @router.get("/auth/status", tags=["auth"])
 async def auth_status(db: AsyncSession = Depends(get_db)) -> dict:
     auth = await db.get(SpotifyAuth, 1)
     s = get_settings()
     return {
         "spotify": {"connected": bool(auth), "user": auth.display_name if auth else None},
+        "timezone": s.timezone,
         "telegram": bool(s.telegram_bot_token and s.telegram_chat_id),
         "lastfm": bool(s.lastfm_api_key),
         "listenbrainz": bool(s.listenbrainz_token and s.listenbrainz_username),

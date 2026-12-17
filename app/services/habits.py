@@ -71,9 +71,15 @@ def sessions(plays: list[Play]) -> list[dict]:
     return out
 
 
-async def summary(db: AsyncSession, days: int = 7) -> dict:
+def window_start(days: int, calendar_days: bool) -> datetime:
+    if calendar_days:
+        return start_of_local_day(datetime.now(tz()).date() - timedelta(days=days - 1))
+    return datetime.now(timezone.utc) - timedelta(days=days)
+
+
+async def summary(db: AsyncSession, days: int = 7, *, calendar_days: bool = False) -> dict:
     now = datetime.now(timezone.utc)
-    start = now - timedelta(days=days)
+    start = window_start(days, calendar_days)
     plays = await plays_between(db, start)
     judged = [p for p in plays if p.outcome != PlayOutcome.UNKNOWN.value]
     artist_plays: Counter = Counter()
@@ -168,10 +174,10 @@ async def daily(db: AsyncSession, days: int = 30) -> list[dict]:
     ]
 
 
-async def heatmap(db: AsyncSession, days: int = 90) -> list[list[float]]:
+async def heatmap(db: AsyncSession, days: int = 90, *, calendar_days: bool = False) -> list[list[float]]:
     """7×24 grid of minutes listened (Monday first), in your timezone."""
     grid = [[0.0] * 24 for _ in range(7)]
-    for p in await plays_between(db, datetime.now(timezone.utc) - timedelta(days=days)):
+    for p in await plays_between(db, window_start(days, calendar_days)):
         t = local(p.started_at)
         grid[t.weekday()][t.hour] += listened_ms(p) / 60000
     return [[round(v, 1) for v in row] for row in grid]

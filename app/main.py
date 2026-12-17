@@ -1,9 +1,12 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app import db
 from app.config import get_settings
@@ -41,3 +44,11 @@ app.add_middleware(
 )
 for r in (core.public, core.router, habits.router, music.router, telegram.public, telegram.router):
     app.include_router(r)
+
+web = Path(__file__).with_name("web")
+app.mount("/assets", StaticFiles(directory=web), name="assets")
+
+
+@app.get("/", include_in_schema=False)
+async def dashboard():
+    return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})

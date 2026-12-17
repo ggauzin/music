@@ -19,8 +19,8 @@ class Settings(BaseSettings):
     # Core
     database_url: str = "sqlite+aiosqlite:///./music.db"
     api_key: str = "change-me"  # every /api route needs header X-API-Key
-    public_base_url: str = "http://localhost:8000"
-    frontend_url: str = "http://localhost:3000"
+    public_base_url: str = "http://127.0.0.1:8000"
+    frontend_url: str = "http://127.0.0.1:8000"
     timezone: str = "UTC"
     enable_background_jobs: bool = True
 

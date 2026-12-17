@@ -1,8 +1,17 @@
 # music-habits
 
-A backend that watches your Spotify listening in real time, learns which songs you skip without noticing and takes them out of rotation, and keeps bringing in new music: from recommendation APIs, from music review RSS feeds, and through a Telegram bot.
+A dashboard and backend that watch your Spotify listening in real time, learn which songs you skip without noticing and take them out of rotation, and keep bringing in new music: from recommendation APIs, from music review RSS feeds, and through a Telegram bot.
 
 It does not have its own recommendation engine. Candidates come from **Last.fm**, **Deezer** and **ListenBrainz**, and your own listening decides what stays.
+
+## Tempo dashboard
+
+Start the API and open [Tempo](http://127.0.0.1:8000/). The dashboard ships with the Python package and Docker image. There is no separate frontend build.
+
+- Explore sample listening data before signing in. Demo goals reset on reload.
+- Choose **Connect** and enter the server's `API_KEY` to see your own data. The dashboard keeps the key in tab session storage and sends it in the `X-API-Key` header, including for live playback. Sign out from the account menu to clear it.
+- Switch between listening time and plays over 7, 14, 30 or 90 calendar days. Hover, touch or use arrow keys to explore the chart and heatmap. Streaks and active goals always show current progress.
+- Filter **History** by play outcome. In **Goals**, add a target or select a goal to edit or remove it. Enter skip limits as percentages.
 
 ## What it does
 
@@ -27,7 +36,7 @@ uvicorn app.main:app --reload
 
 Or with Postgres: `docker compose up --build`.
 
-1. **Spotify**: create an app at <https://developer.spotify.com/dashboard> and add the redirect URI `{PUBLIC_BASE_URL}/auth/spotify/callback`. Then open `http://localhost:8000/auth/spotify/login?api_key=YOUR_API_KEY` in a browser. Tracking starts immediately.
+1. **Spotify** — create an app at <https://developer.spotify.com/dashboard> and register `{PUBLIC_BASE_URL}/auth/spotify/callback`. For local use set both `PUBLIC_BASE_URL` and `FRONTEND_URL` to `http://127.0.0.1:8000`, then open that address, choose **Connect**, and select **Connect Spotify**. If upgrading from a standalone frontend, update the old `FRONTEND_URL` in your existing environment to point to the dashboard. Use HTTPS when hosting remotely.
 2. **Telegram** (optional): create a bot with @BotFather and send it any message. Put the token and your chat id in `.env`, then call `POST /api/v1/telegram/test`. Long polling is the default, so no public URL is needed.
 3. **Last.fm / ListenBrainz** (optional, but they make recommendations much better): add the keys. Deezer works without one.
 
@@ -38,6 +47,7 @@ Run **one** process. The tracker and scheduled jobs live inside the API process,
 Interactive docs are at `/docs`. All `/api/v1` routes need `X-API-Key` (or `?api_key=` for `EventSource`).
 
 ```
+POST /api/v1/auth/spotify/authorize          return the Spotify authorization URL for the dashboard
 GET  /auth/spotify/login                    connect Spotify (browser)
 GET  /api/v1/auth/status                    which integrations are configured
 GET  /api/v1/now-playing                    current track
@@ -62,6 +72,8 @@ GET/POST/PATCH/DELETE /api/v1/feeds  ·  GET /api/v1/feeds/items?min_relevance=0
 POST /api/v1/jobs/{backfill|feeds|recommendations|prune|weekly_report}/run
 POST /telegram/webhook                      (webhook mode only)
 ```
+
+The summary and heatmap endpoints accept `calendar_days=true` to use the same local calendar dates as the daily series. Both default to rolling windows.
 
 ## Schedule (your `TIMEZONE`)
 
