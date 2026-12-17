@@ -1,4 +1,5 @@
 import asyncio
+import mimetypes
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,6 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from app import db
 from app.config import get_settings
 from app.routers import core, habits, music, telegram, tidy
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 

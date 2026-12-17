@@ -1,0 +1,210 @@
+import httpx
+import pytest
+
+from app.main import app
+from app.services import tidy
+from app.services.spotify import SpotifyError
+from app.services.tracker import tracker
+from tests.conftest import FakeSpotify, add_play, track_item
+
+H = {"X-API-Key": "test-key"}
+
+
+class TidySpotify(FakeSpotify):
+    def __init__(self, liked: list[dict], **kw):
+        super().__init__(saved={t["uri"] for t in liked}, **kw)
+        self.liked = liked
+        self.player_error: int | None = None
+
+    async def saved_tracks(self, max_items=10_000):
+        return [{"added_at": f"2026-0{i % 9 + 1}-01T00:00:00Z", "track": t} for i, t in enumerate(self.liked) if t["uri"] in self.saved]
+
+    async def track(self, tid):
+        return next(t for t in self.liked if t["id"] == tid)
+
+    async def _player(self, name, *args):
+        if self.player_error:
+            raise SpotifyError(self.player_error, "nope")
+        self.calls.append((name, *args))
+
+    async def skip_next(self):
+        await self._player("next")
+
+    async def skip_previous(self):
+        await self._player("previous")
+
+    async def pause(self):
+        await self._player("pause")
+
+    async def resume(self):
+        await self._player("play")
+
+    async def play_uris(self, uris, device_id=None):
+        await self._player("play_uris", uris)
+
+    async def currently_playing(self):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def clean_cache():
+    tidy.invalidate_library()
+    yield
+    tidy.invalidate_library()
+    tracker.machine.current = None
+
+
+@pytest.fixture
+async def client():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        yield c
+
+
+@pytest.fixture
+async def spotify(db):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import SpotifyAuth
+    from app.services import spotify as spotify_mod
+
+    exp = datetime.now(timezone.utc) + timedelta(hours=1)
+    db.add(SpotifyAuth(id=1, access_token="a", refresh_token="r", expires_at=exp, user_id="me"))
+    await db.commit()
+
+    liked = [track_item("a", "Loved"), track_item("b", "Meh"), track_item("c", "Never played")]
+    fake = TidySpotify(liked, playlists={"p1": ["spotify:track:b", "spotify:track:a"]})
+    spotify_mod.set_spotify(fake)
+    yield fake
+    spotify_mod.set_spotify(None)
+
+
+async def test_library_merges_stats_and_sorts(client, db, spotify):
+    for _ in range(3):
+        await add_play(db, track_item("a", "Loved"), "completed")
+    for _ in range(5):
+        await add_play(db, track_item("b", "Meh"), "early_skip")
+
+    data = (await client.get("/api/v1/library/tracks?sort=skip", headers=H)).json()
+    assert data["total"] == 3
+    first = data["items"][0]
+    assert first["track_id"] == "b" and first["candidate"] and first["plays"] == 5 and first["skips"] == 5
+    assert data["items"][-1]["track_id"] == "c" and data["items"][-1]["score"] is None
+
+    stale = (await client.get("/api/v1/library/tracks?sort=stale", headers=H)).json()["items"]
+    assert stale[0]["track_id"] == "c"  # never played comes first
+
+    found = (await client.get("/api/v1/library/tracks?q=loved", headers=H)).json()
+    assert [i["track_id"] for i in found["items"]] == ["a"]
+
+
+async def test_remove_then_restore_round_trip(client, db, spotify):
+    r = await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["b"]})
+    assert r.status_code == 200
+    removed = r.json()["removed"][0]
+    assert removed["removed_from"] == ["library", "spotify:playlist:p1"]
+    assert removed["playlists"] == ["PL p1"] and len(removed["removal_ids"]) == 2
+    assert "spotify:track:b" not in spotify.saved and spotify.playlists["p1"] == ["spotify:track:a"]
+    assert "spotify:track:b" in spotify.playlists["managed-archive_playlist_id"]
+
+    # The library no longer lists it.
+    lib = (await client.get("/api/v1/library/tracks", headers=H)).json()
+    assert "b" not in [i["track_id"] for i in lib["items"]]
+
+    removals = (await client.get("/api/v1/skips/removals", headers=H)).json()
+    assert {x["removed_from"] for x in removals} == {"library", "spotify:playlist:p1"}
+    assert removals[0]["image_url"] == "https://img/b"
+
+    r = await client.post("/api/v1/removals/restore", headers=H, json={"removal_ids": removed["removal_ids"]})
+    assert sorted(r.json()["restored"]) == sorted(removed["removal_ids"])
+    assert "spotify:track:b" in spotify.saved and "spotify:track:b" in spotify.playlists["p1"]
+    # Restoring twice is a no-op.
+    r = await client.post("/api/v1/removals/restore", headers=H, json={"removal_ids": removed["removal_ids"]})
+    assert r.json()["restored"] == []
+
+
+async def test_remove_library_only(client, spotify):
+    r = await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["b"], "include_playlists": False})
+    assert r.json()["removed"][0]["removed_from"] == ["library"]
+    assert "spotify:track:b" in spotify.playlists["p1"]
+
+
+async def test_keep_protects_from_candidates_and_remove_overrides(client, db, spotify):
+    for _ in range(5):
+        await add_play(db, track_item("b", "Meh"), "early_skip")
+    assert [c["track_id"] for c in (await client.get("/api/v1/skips/candidates", headers=H)).json()] == ["b"]
+
+    assert (await client.post("/api/v1/tracks/keep", headers=H, json={"track_ids": ["b", "c"]})).json() == {"kept": 2}
+    assert (await client.get("/api/v1/skips/candidates", headers=H)).json() == []
+    assert (await client.get("/api/v1/plays/recent-skips", headers=H)).json() == []
+    lib = {i["track_id"]: i for i in (await client.get("/api/v1/library/tracks", headers=H)).json()["items"]}
+    assert lib["b"]["protected"] and not lib["b"]["candidate"] and lib["c"]["protected"]
+
+    await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["b"]})
+    from app.models import Track
+
+    await db.refresh(await db.get(Track, "b"))
+    assert not (await db.get(Track, "b")).protected
+
+
+async def test_recent_skips_dedupes_and_hides_removed(client, db, spotify):
+    await add_play(db, track_item("a"), "skipped")
+    await add_play(db, track_item("b"), "early_skip")
+    await add_play(db, track_item("b"), "early_skip")
+    await add_play(db, track_item("c"), "completed")
+    rows = (await client.get("/api/v1/plays/recent-skips", headers=H)).json()
+    assert sorted(r["track_id"] for r in rows) == ["a", "b"]
+    await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["b"]})
+    rows = (await client.get("/api/v1/plays/recent-skips", headers=H)).json()
+    assert [r["track_id"] for r in rows] == ["a"]
+
+
+async def test_dislike_now_playing_skips_and_removes(client, spotify):
+    assert (await client.post("/api/v1/now-playing/dislike", headers=H)).status_code == 409
+
+    from tests.conftest import snap
+
+    from datetime import datetime, timezone
+
+    tracker.machine.update(snap(track_item("b", "Meh")), datetime.now(timezone.utc))
+    r = await client.post("/api/v1/now-playing/dislike", headers=H, json={"skip": True})
+    assert r.status_code == 200
+    assert r.json()["removed"]["track_id"] == "b" and r.json()["skipped"]
+    assert ("next",) in spotify.calls
+    assert "spotify:track:b" not in spotify.saved
+
+
+async def test_player_controls_and_errors(client, spotify):
+    for action in ("play", "pause", "next", "previous"):
+        assert (await client.post(f"/api/v1/player/{action}", headers=H)).status_code == 200
+    assert (await client.post("/api/v1/player/play-track", headers=H, json={"track_id": "a"})).status_code == 200
+    assert ("play_uris", ["spotify:track:a"]) in spotify.calls
+    assert (await client.post("/api/v1/player/explode", headers=H)).status_code == 422
+
+    spotify.player_error = 404
+    r = await client.post("/api/v1/player/next", headers=H)
+    assert r.status_code == 409 and "No active Spotify device" in r.json()["detail"]
+    spotify.player_error = 403
+    assert "Premium" in (await client.post("/api/v1/player/pause", headers=H)).json()["detail"]
+
+
+async def test_not_connected_is_a_friendly_409(client):
+    from app.services import spotify as spotify_mod
+
+    spotify_mod.set_spotify(None)
+    r = await client.get("/api/v1/library/tracks", headers=H)
+    assert r.status_code == 409 and r.json()["detail"] == "Spotify is not connected yet."
+
+
+async def test_status_reports_lan_and_prune_settings(client):
+    s = (await client.get("/api/v1/auth/status", headers=H)).json()
+    assert isinstance(s["lan_urls"], list)
+    assert s["spotify_login_origin"] == "http://127.0.0.1:8000"
+    assert s["prune"] == {"min_plays": 4, "threshold": 0.7}
+
+
+def test_lan_urls():
+    from app.net import lan_urls
+
+    assert lan_urls("127.0.0.1", 8000) == []
+    assert lan_urls("192.168.1.5", 8000) == ["http://192.168.1.5:8000"]
+    assert all(u.startswith("http://") and u.endswith(":8000") for u in lan_urls("0.0.0.0", 8000))
