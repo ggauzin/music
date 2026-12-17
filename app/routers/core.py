@@ -55,16 +55,18 @@ async def spotify_authorize(db: AsyncSession = Depends(get_db)) -> dict:
 
 
 @router.get("/auth/status", tags=["auth"])
-async def auth_status(db: AsyncSession = Depends(get_db)) -> dict:
+async def auth_status(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     auth = await db.get(SpotifyAuth, 1)
     s = get_settings()
+    # The port we are actually serving on (e.g. `uvicorn --port 8021`), not just the configured one.
+    port = (request.scope.get("server") or (None, None))[1] or s.port
     return {
         "spotify": {"connected": bool(auth), "user": auth.display_name if auth else None},
         "timezone": s.timezone,
         "telegram": bool(s.telegram_bot_token and s.telegram_chat_id),
         "lastfm": bool(s.lastfm_api_key),
         "listenbrainz": bool(s.listenbrainz_token and s.listenbrainz_username),
-        "lan_urls": lan_urls(s.host, s.port),
+        "lan_urls": lan_urls(s.host, port),
         "spotify_login_origin": s.public_base_url.rstrip("/"),
         "prune": {"min_plays": s.prune_min_plays, "threshold": s.prune_threshold},
     }

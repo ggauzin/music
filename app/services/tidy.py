@@ -122,7 +122,6 @@ async def remove_tracks(
             {"track_id": tid, "name": track.name, "artists": track.artist_names, "score": round(s.score, 3) if s else 0.0}
         )
     result = await skips.remove_entries(db, client, entries, dry_run=False, include_playlists=include_playlists)
-    invalidate_library({a["track_id"] for a in result["actions"] if "library" in a["remove_from"]})
     return [
         {
             "track_id": a["track_id"],
@@ -137,6 +136,7 @@ async def remove_tracks(
 
 
 async def keep_tracks(db: AsyncSession, client: SpotifyClient, track_ids: list[str], keep: bool = True) -> int:
+    track_ids = list(dict.fromkeys(track_ids))
     await _ensure_tracks(db, client, track_ids)
     for tid in track_ids:
         (await db.get(Track, tid)).protected = keep
@@ -149,7 +149,6 @@ async def restore_many(db: AsyncSession, client: SpotifyClient, removal_ids: lis
     for rid in removal_ids:
         removal = await db.get(Removal, rid)
         if removal and not removal.restored_at:
-            await skips.restore(db, client, rid)
+            await skips.restore(db, client, rid)  # also refreshes the cached Liked Songs
             restored.append(rid)
-    invalidate_library()
     return restored

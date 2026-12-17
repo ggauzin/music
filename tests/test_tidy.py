@@ -208,3 +208,48 @@ def test_lan_urls():
     assert lan_urls("127.0.0.1", 8000) == []
     assert lan_urls("192.168.1.5", 8000) == ["http://192.168.1.5:8000"]
     assert all(u.startswith("http://") and u.endswith(":8000") for u in lan_urls("0.0.0.0", 8000))
+
+
+async def test_spotify_404_outside_playback_is_not_a_device_error(client, spotify):
+    async def missing(tid):
+        raise SpotifyError(404, "no such track")
+
+    spotify.track = missing
+    r = await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["zzz"]})
+    assert r.status_code == 502 and "device" not in r.json()["detail"]
+
+
+async def test_prune_and_restore_elsewhere_refresh_cached_library(client, db, spotify):
+    for _ in range(5):
+        await add_play(db, track_item("b", "Meh"), "early_skip")
+    ids = lambda lib: [i["track_id"] for i in lib["items"]]  # noqa: E731
+    assert "b" in ids((await client.get("/api/v1/library/tracks", headers=H)).json())
+
+    r = await client.post("/api/v1/skips/prune", headers=H, json={"dry_run": False})
+    assert r.status_code == 200
+    assert "b" not in ids((await client.get("/api/v1/library/tracks", headers=H)).json())
+
+    removals = (await client.get("/api/v1/skips/removals", headers=H)).json()
+    lib_removal = next(x for x in removals if x["removed_from"] == "library")
+    await client.post(f"/api/v1/skips/removals/{lib_removal['id']}/restore", headers=H)
+    assert "b" in ids((await client.get("/api/v1/library/tracks", headers=H)).json())
+
+
+async def test_dislike_local_file_is_refused(client, spotify):
+    async def local():
+        return {"item": {"id": None, "type": "track", "is_local": True, "uri": "spotify:local:x"}}
+
+    spotify.currently_playing = local
+    r = await client.post("/api/v1/now-playing/dislike", headers=H)
+    assert r.status_code == 409 and ("next",) not in spotify.calls
+
+
+async def test_keep_counts_each_track_once(client, spotify):
+    r = await client.post("/api/v1/tracks/keep", headers=H, json={"track_ids": ["a", "a"]})
+    assert r.json() == {"kept": 1}
+
+
+async def test_status_lan_urls_use_the_port_being_served():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t:8021") as c:
+        s = (await c.get("/api/v1/auth/status", headers=H)).json()
+    assert all(u.endswith(":8021") for u in s["lan_urls"])

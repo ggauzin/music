@@ -18,17 +18,21 @@ from app.services.tracker import tracker
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key)], tags=["tidy"])
 
 
-async def spotify_call(fn: Callable[[], Awaitable]):
-    """Turn Spotify failures into messages the dashboard can show."""
+async def spotify_call(fn: Callable[[], Awaitable], player: bool = False):
+    """Turn Spotify failures into messages the dashboard can show.
+
+    player=True for playback control, where 404 means "no active device" and 403 means "needs Premium"."""
     try:
         return await fn()
     except SpotifyNotConnected:
         raise HTTPException(409, "Spotify is not connected yet.")
     except SpotifyError as e:
-        if e.status == 404:
+        if player and e.status == 404:
             raise HTTPException(409, "No active Spotify device. Start playing on any device first.")
-        if e.status == 403:
+        if player and e.status == 403:
             raise HTTPException(409, "Spotify refused that (Premium is needed to control playback).")
+        if e.status == 403:
+            raise HTTPException(409, "Spotify refused that. Try reconnecting Spotify.")
         raise HTTPException(502, str(e))
 
 
@@ -96,10 +100,12 @@ async def dislike_now_playing(body: DislikeIn | None = None, db: AsyncSession = 
         item = (snapshot or {}).get("item")
         if not item or item.get("type", "track") != "track":
             raise HTTPException(409, "Nothing is playing right now.")
+        if not item.get("id") or item.get("is_local"):
+            raise HTTPException(409, "Local files can't be removed from here.")
         current = {"track_id": item["id"]}
     track_id = current["track_id"]
     if body.skip:
-        await spotify_call(get_spotify().skip_next)
+        await spotify_call(get_spotify().skip_next, player=True)
     removed = await spotify_call(lambda: tidy.remove_tracks(db, get_spotify(), [track_id], body.include_playlists))
     return {"removed": removed[0] if removed else None, "skipped": body.skip}
 
@@ -107,7 +113,7 @@ async def dislike_now_playing(body: DislikeIn | None = None, db: AsyncSession = 
 @router.post("/player/play-track")
 async def play_track(body: PlayTrackIn) -> dict:
     """Play one track on your active device, to judge it."""
-    await spotify_call(lambda: get_spotify().play_uris([f"spotify:track:{body.track_id}"]))
+    await spotify_call(lambda: get_spotify().play_uris([f"spotify:track:{body.track_id}"]), player=True)
     return {"ok": True}
 
 
@@ -115,7 +121,7 @@ async def play_track(body: PlayTrackIn) -> dict:
 async def player(action: Literal["play", "pause", "next", "previous"]) -> dict:
     client = get_spotify()
     fn = {"play": client.resume, "pause": client.pause, "next": client.skip_next, "previous": client.skip_previous}
-    await spotify_call(fn[action])
+    await spotify_call(fn[action], player=True)
     return {"ok": True}
 
 

@@ -295,7 +295,7 @@ export function removalGroups(rows) {
     const from = [g.rows.some(r => r.removed_from === 'library') ? 'Liked Songs' : '', lists ? plural(lists, 'playlist') : '']
       .filter(Boolean).join(' + ') || target(g.removed_from)
     return `<div class="trow removal${open.length ? '' : ' restored'}">
-      ${cover({ art: null })}
+      ${cover({ image_url: g.image_url, art: null })}
       <div class="song"><strong>${esc(g.name)}</strong><span>${esc(artists(g))}</span></div>
       <span class="chip">${esc(from)}</span>
       <small class="last">${ago(g.removed_at)}</small>

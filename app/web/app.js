@@ -143,10 +143,13 @@ async function undo() {
       toast(`Kept <b>${esc(action.tracks[0].name)}</b>${action.tracks.length > 1 ? ' and ' + (action.tracks.length - 1) + ' more' : ''}. Nothing was changed.`)
     } else if (action.kind === 'remove' || action.kind === 'dislike') {
       if (!action.removalIds) { undoStack.push(action); return toast('Still saving. Try again in a moment.') }
-      await backend().restore(action.removalIds)
+      // Tracks that were already gone from Liked Songs and playlists have nothing to restore.
+      if (action.removalIds.length) await backend().restore(action.removalIds)
       session.removed -= action.tracks.length
-      for (const t of action.tracks) t.protected = true
-      toast(`Restored <b>${esc(action.tracks[0].name)}</b> and marked it Keep.`)
+      const n = action.tracks.length
+      if (action.removalIds.length) for (const t of action.tracks) t.protected = true
+      toast(`Restored <b>${esc(action.tracks[0].name)}</b>${n > 1 ? ' and ' + (n - 1) + ' more' : ''}${
+        action.removalIds.length ? ` and marked ${n > 1 ? 'them' : 'it'} Keep` : ''}.`)
     } else if (action.kind === 'keep') {
       await backend().keep(action.ids, false)
       session.kept -= action.tracks.length
@@ -244,21 +247,27 @@ async function control(action) {
   } catch (error) { fail(error) }
 }
 
-let disliking = false
+let disliking = false, disliked = { id: null, at: 0 }
 async function dislike() {
   if (disliking) return
   if (!now) return toast('Nothing is playing right now.')
+  // Until Spotify reports the next track, "now" is still the one just removed: don't skip again.
+  if (now.track_id === disliked.id && Date.now() - disliked.at < 15000) return toast('Already removed. Skipping…')
   disliking = true
   const track = now
   document.querySelectorAll('[data-action=dislike]').forEach(b => { b.disabled = true; b.classList.add('flash') })
   try {
     const result = await backend().dislike(prefs.playlists)
     const removed = result.removed
-    undoStack.push({ kind: 'dislike', tracks: [track], ids: [track.track_id], removalIds: removed?.removal_ids || [], source: 'player' })
-    session.removed++
-    toast(`Removed <b>${esc(track.name)}</b> and skipped${track.protected ? ' (it was marked Keep)' : ''}`, true)
+    disliked = { id: track.track_id, at: Date.now() }
+    if (removed?.removal_ids?.length) {
+      undoStack.push({ kind: 'dislike', tracks: [track], ids: [track.track_id], removalIds: removed.removal_ids, source: 'player' })
+      session.removed++
+      toast(`Removed <b>${esc(track.name)}</b> and skipped${track.protected ? ' (it was marked Keep)' : ''}`, true)
+    } else toast(`Skipped <b>${esc(track.name)}</b>. It wasn’t in your Liked Songs or playlists.`)
     navigator.vibrate?.(15)
     if (!key) updatePlayer(demo.now())
+    else setTimeout(() => api('playback/poll', 'POST').then(r => updatePlayer(r.now_playing)).catch(() => {}), 600)
     refreshCounts()
     if (current().route === 'now') renderNow(true)
   } catch (error) { fail(error) }
@@ -345,6 +354,7 @@ async function loadTidy() {
   const id = generation
   page.innerHTML = '<p class="empty" role="status">Finding tracks you keep skipping…</p>'
   try {
+    await flush()  // so tracks waiting to be removed don't come back as candidates
     const list = await backend().candidates()
     if (id !== generation) return
     tidy.queue = list.filter(t => !t.protected)
@@ -371,8 +381,8 @@ function tidyDone() {
 }
 
 function renderTidy() {
-  const { sub } = current()
-  if (sub === 'removed' || !tidy.queue) return
+  const { route, sub } = current()
+  if (route !== 'tidy' || sub === 'removed' || !tidy.queue) return
   const q = tidy.queue
   const left = q.length - tidy.index
   const progressLine = `<p class="session" aria-live="polite">${left > 0 ? (prefs.view === 'list' ? `<b>${left}</b> to review` : `<b>${tidy.index + 1}</b> of ${q.length}`) : ''}${
@@ -406,6 +416,7 @@ function decide(kind) {
   const t = tidy.queue?.[tidy.index]
   if (!t) return
   const card = $('.card')
+  if (card?.classList.contains('leaving')) return  // already deciding this card (double press)
   const go = () => {
     if (kind === 'later') {
       tidy.queue.splice(tidy.index, 1)
@@ -439,7 +450,7 @@ function bindSwipe(card) {
   card.onpointermove = e => {
     if (x0 == null || e.pointerId !== id) return
     dx = e.clientX - x0
-    if (Math.abs(dx) > 6 && !card.hasPointerCapture(id)) card.setPointerCapture(id)
+    if (Math.abs(dx) > 6 && !card.hasPointerCapture(id)) try { card.setPointerCapture(id) } catch { /* pointer already gone */ }
     card.style.transform = `translateX(${dx}px) rotate(${dx / 40}deg)`
     card.style.setProperty('--remove', Math.min(1, Math.max(0, -dx / 110)))
     card.style.setProperty('--keep', Math.min(1, Math.max(0, dx / 110)))
@@ -450,7 +461,8 @@ function bindSwipe(card) {
     const speed = Math.abs(dx) / Math.max(1, performance.now() - t0)
     x0 = null
     card.classList.remove('dragging')
-    if (Math.abs(dx) > 96 || (Math.abs(dx) > 30 && speed > 0.5)) {
+    // A cancelled pointer (the browser took over to scroll) never counts as a decision.
+    if (e.type === 'pointerup' && (Math.abs(dx) > 96 || (Math.abs(dx) > 30 && speed > 0.5))) {
       card.dataset.swiped = '1'
       decide(dx < 0 ? 'remove' : 'keep')
     } else {
@@ -475,12 +487,13 @@ async function renderRemoved() {
 }
 
 // Library
-const lib = { sort: 'skip', q: '', items: [], total: 0, selected: new Set(), loading: false }
+const lib = { sort: 'skip', q: '', items: [], total: 0, selected: new Set(), loading: false, request: 0 }
 const sorts = { skip: 'Most skipped', stale: 'Never played', recent: 'Recently played', added: 'Recently added' }
 
 async function loadLibrary(reset = true, refresh = false) {
   const id = generation
   if (lib.loading && !reset) return
+  const request = ++lib.request  // a newer load (search, sort) makes older responses stale
   lib.loading = true
   if (reset) {
     lib.items = []
@@ -489,14 +502,15 @@ async function loadLibrary(reset = true, refresh = false) {
     $('#lib-list').innerHTML = '<p class="empty" role="status">Loading your Liked Songs… (the first load can take a few seconds)</p>'
   }
   try {
+    if (reset) await flush()  // so tracks waiting to be removed don't show up again
     const data = await backend().library({ sort: lib.sort, q: lib.q, offset: lib.items.length, limit: 50, ...(refresh ? { refresh: true } : {}) })
-    if (id !== generation) return
+    if (id !== generation || request !== lib.request) return
     lib.items.push(...data.items)
     lib.total = data.total
     renderLibraryRows()
   } catch (error) {
-    if (id === generation) $('#lib-list').innerHTML = `<div class="error"><p>${esc(error.message)}</p><button class="secondary" data-action="retry">Try again</button></div>`
-  } finally { lib.loading = false }
+    if (id === generation && request === lib.request) $('#lib-list').innerHTML = `<div class="error"><p>${esc(error.message)}</p><button class="secondary" data-action="retry">Try again</button></div>`
+  } finally { if (request === lib.request) lib.loading = false }
 }
 
 const libraryShell = () => `<div class="chips" role="radiogroup" aria-label="Sort">${Object.entries(sorts).map(([k, v]) =>
@@ -920,7 +934,7 @@ document.addEventListener('keydown', e => {
     if (['r', 'R', 'Delete', 'Backspace', 'ArrowLeft'].includes(k)) return run(() => decide('remove'))
     if (['k', 'K', 'ArrowRight'].includes(k)) return run(() => decide('keep'))
     if (['n', 'N', 'ArrowDown'].includes(k)) return run(() => decide('later'))
-    if (k === ' ' && !e.target.closest('button')) return run(() => playTrack(tidy.queue[tidy.index].track_id))
+    if (k === ' ' && !e.target.closest('button, a, input')) return run(() => playTrack(tidy.queue[tidy.index].track_id))
   }
   if (tidyList && (k === 'x' || k === 'X')) {
     const box = e.target.closest?.('.trow')?.querySelector('input[type=checkbox]')
@@ -934,7 +948,7 @@ document.addEventListener('keydown', e => {
   }
   if (route === 'tidy' && !sub && (k === 'l' || k === 'L')) return run(() => $('[data-action=view]')?.click())
   if (route === 'tidy' && !sub && (k === 'a' || k === 'A')) return run(() => $('[data-action=audition]')?.click())
-  if (k === ' ' && !e.target.closest('button, a')) return run(() => control('toggle'))
+  if (k === ' ' && !e.target.closest('button, a, input')) return run(() => control('toggle'))
   if (k === 'd' || k === 'D') return run(dislike)
   if (k === 'u' || k === 'U') return run(undo)
   if (k === '?') return run(showShortcuts)

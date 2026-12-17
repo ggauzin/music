@@ -217,6 +217,7 @@ async def remove_entries(
     await db.commit()
     for a in actions:
         a["removal_ids"] = [r.id for r in a.pop("_rows")]
+    _library_changed({a["track_id"] for a in to_unsave})
     return {"dry_run": False, "actions": actions}
 
 
@@ -233,7 +234,17 @@ async def restore(db: AsyncSession, client: SpotifyClient, removal_id: int) -> R
     removal.restored_at = datetime.now(timezone.utc)
     removal.track.protected = True
     await db.commit()
+    if removal.removed_from == "library":
+        _library_changed()
     return removal
+
+
+def _library_changed(removed_ids: set[str] | None = None) -> None:
+    """Keep the cached Liked Songs (used by the Library page) in step with removals and restores,
+    whichever path made them: the dashboard, Telegram or the nightly auto-prune."""
+    from app.services.tidy import invalidate_library
+
+    invalidate_library(removed_ids)
 
 
 async def skip_insights(db: AsyncSession, days: int = 30) -> dict:
