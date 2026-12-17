@@ -159,7 +159,23 @@ async def prune(
     if not candidates:
         return {"dry_run": dry_run, "actions": []}
 
-    uris = [c.track.uri for c in candidates]
+    return await remove_entries(
+        db, client, [c.as_dict() for c in candidates], dry_run, include_playlists, settings
+    )
+
+
+async def remove_entries(
+    db: AsyncSession,
+    client: SpotifyClient,
+    entries: list[dict],
+    dry_run: bool = False,
+    include_playlists: bool = True,
+    settings: Settings | None = None,
+) -> dict:
+    """Remove tracks (dicts with at least track_id and score) from Liked Songs and, optionally,
+    your own playlists. Each removal is archived and recorded so it can be undone."""
+    settings = settings or get_settings()
+    uris = [f"spotify:track:{e['track_id']}" for e in entries]
     saved = await client.library_contains(uris)
     playlist_hits: dict[str, list[dict]] = defaultdict(list)
     if include_playlists:
@@ -170,16 +186,15 @@ async def prune(
                     playlist_hits[uri].append({"id": pl["id"], "name": pl["name"], "uri": pl["uri"]})
 
     actions = []
-    for c in candidates:
-        uri = c.track.uri
+    for e, uri in zip(entries, uris):
         where = (["library"] if saved.get(uri) else []) + [p["uri"] for p in playlist_hits[uri]]
-        actions.append({**c.as_dict(), "remove_from": where, "playlists": playlist_hits[uri]})
+        actions.append({**e, "remove_from": where, "playlists": playlist_hits[uri]})
 
     if dry_run:
         return {"dry_run": True, "actions": actions}
 
     archive_id = None
-    if settings.prune_archive:
+    if settings.prune_archive and any(a["remove_from"] for a in actions):
         archive_id = await client.ensure_playlist(
             db, "archive_playlist_id", settings.archive_playlist_name, "Tracks removed for being skipped. Restorable."
         )
@@ -196,9 +211,12 @@ async def prune(
         await client.playlist_add(archive_id, [f"spotify:track:{a['track_id']}" for a in actions if a["remove_from"]])
 
     for a in actions:
-        for target in a["remove_from"]:
-            db.add(Removal(track_id=a["track_id"], removed_from=target, score=a["score"]))
+        rows = [Removal(track_id=a["track_id"], removed_from=t, score=a.get("score") or 0.0) for t in a["remove_from"]]
+        db.add_all(rows)
+        a["_rows"] = rows
     await db.commit()
+    for a in actions:
+        a["removal_ids"] = [r.id for r in a.pop("_rows")]
     return {"dry_run": False, "actions": actions}
 
 

@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import db
 from app.config import get_settings
-from app.routers import core, habits, music, telegram
+from app.routers import core, habits, music, telegram, tidy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -42,7 +42,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-for r in (core.public, core.router, habits.router, music.router, telegram.public, telegram.router):
+for r in (core.public, core.router, habits.router, music.router, tidy.router, telegram.public, telegram.router):
     app.include_router(r)
 
 web = Path(__file__).with_name("web")

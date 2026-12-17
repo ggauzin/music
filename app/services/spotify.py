@@ -175,6 +175,23 @@ class SpotifyClient:
     async def skip_next(self) -> None:
         await self.request("POST", "/me/player/next")
 
+    async def skip_previous(self) -> None:
+        await self.request("POST", "/me/player/previous")
+
+    async def pause(self) -> None:
+        await self.request("PUT", "/me/player/pause")
+
+    async def resume(self) -> None:
+        await self.request("PUT", "/me/player/play")
+
+    async def play_uris(self, uris: list[str], device_id: str | None = None) -> None:
+        params = {"device_id": device_id} if device_id else None
+        await self.request("PUT", "/me/player/play", params=params, json={"uris": uris})
+
+    async def devices(self) -> list[dict]:
+        data = await self.get("/me/player/devices")
+        return (data or {}).get("devices", [])
+
     # ---------- Catalog ----------
     async def search_track(self, artist: str, track: str) -> dict | None:
         data = await self.get("/search", q=f"track:{track} artist:{artist}", type="track", limit=5)
@@ -205,7 +222,24 @@ class SpotifyClient:
         data = await self.get(f"/me/top/{kind}", time_range=time_range, limit=limit)
         return (data or {}).get("items", [])
 
+    async def track(self, track_id: str) -> dict:
+        return await self.get(f"/tracks/{track_id}")
+
     # ---------- Library ----------
+    async def saved_tracks(self, max_items: int = 10_000) -> list[dict]:
+        """All Liked Songs as [{"added_at": ..., "track": {...}}], newest first."""
+        out, offset = [], 0
+        while offset < max_items:
+            data = await self.get("/me/tracks", limit=50, offset=offset)
+            for row in (data or {}).get("items", []):
+                item = row.get("track") or row.get("item")
+                if item and item.get("id"):
+                    out.append({"added_at": row.get("added_at"), "track": item})
+            if not data or not data.get("next"):
+                break
+            offset += 50
+        return out
+
     async def library_contains(self, uris: list[str]) -> dict[str, bool]:
         result: dict[str, bool] = {}
         for batch in chunks(uris, 40):
