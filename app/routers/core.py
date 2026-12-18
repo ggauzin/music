@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db import get_db
 from app.events import bus
-from app.net import lan_urls
+from app.net import lan_urls, listen_host
 from app.models import Play, SpotifyAuth
 from app.security import require_api_key
 from app.services.spotify import SpotifyError, get_spotify
@@ -66,7 +66,7 @@ async def auth_status(request: Request, db: AsyncSession = Depends(get_db)) -> d
         "telegram": bool(s.telegram_bot_token and s.telegram_chat_id),
         "lastfm": bool(s.lastfm_api_key),
         "listenbrainz": bool(s.listenbrainz_token and s.listenbrainz_username),
-        "lan_urls": lan_urls(s.host, port),
+        "lan_urls": lan_urls(listen_host(), port),
         "spotify_login_origin": s.public_base_url.rstrip("/"),
         "prune": {"min_plays": s.prune_min_plays, "threshold": s.prune_threshold},
     }

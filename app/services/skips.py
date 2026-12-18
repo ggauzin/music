@@ -193,31 +193,43 @@ async def remove_entries(
     if dry_run:
         return {"dry_run": True, "actions": actions}
 
-    archive_id = None
-    if settings.prune_archive and any(a["remove_from"] for a in actions):
+    by_track = {a["track_id"]: a for a in actions}
+    for a in actions:
+        a["removal_ids"] = []
+
+    async def record(track_ids: list[str], target: str) -> None:
+        """Save undo records for an operation as soon as Spotify confirms it."""
+        rows = [Removal(track_id=t, removed_from=target, score=by_track[t].get("score") or 0.0) for t in track_ids]
+        db.add_all(rows)
+        await db.commit()
+        for t, r in zip(track_ids, rows):
+            by_track[t]["removal_ids"].append(r.id)
+
+    # Archive first, so nothing leaves your music before there's a copy to restore from.
+    to_archive = [f"spotify:track:{a['track_id']}" for a in actions if a["remove_from"]]
+    if settings.prune_archive and to_archive:
         archive_id = await client.ensure_playlist(
             db, "archive_playlist_id", settings.archive_playlist_name, "Tracks removed for being skipped. Restorable."
         )
-    to_unsave = [a for a in actions if "library" in a["remove_from"]]
-    if to_unsave:
-        await client.library_remove([f"spotify:track:{a['track_id']}" for a in to_unsave])
-    by_playlist: dict[str, list[str]] = defaultdict(list)
-    for a in actions:
-        for p in a["playlists"]:
-            by_playlist[p["id"]].append(f"spotify:track:{a['track_id']}")
-    for pid, puris in by_playlist.items():
-        await client.playlist_remove(pid, puris)
-    if archive_id:
-        await client.playlist_add(archive_id, [f"spotify:track:{a['track_id']}" for a in actions if a["remove_from"]])
+        await client.playlist_add(archive_id, to_archive)
 
-    for a in actions:
-        rows = [Removal(track_id=a["track_id"], removed_from=t, score=a.get("score") or 0.0) for t in a["remove_from"]]
-        db.add_all(rows)
-        a["_rows"] = rows
-    await db.commit()
-    for a in actions:
-        a["removal_ids"] = [r.id for r in a.pop("_rows")]
-    _library_changed({a["track_id"] for a in to_unsave})
+    try:
+        unsave = [a["track_id"] for a in actions if "library" in a["remove_from"]]
+        for i in range(0, len(unsave), 40):
+            part = unsave[i : i + 40]
+            await client.library_remove([f"spotify:track:{t}" for t in part])
+            await record(part, "library")
+        by_playlist: dict[str, list[str]] = defaultdict(list)
+        uri_of: dict[str, str] = {}
+        for a in actions:
+            for p in a["playlists"]:
+                by_playlist[p["id"]].append(a["track_id"])
+                uri_of[p["id"]] = p["uri"]
+        for pid, tids in by_playlist.items():
+            await client.playlist_remove(pid, [f"spotify:track:{t}" for t in tids])
+            await record(tids, uri_of[pid])
+    finally:
+        _library_changed()
     return {"dry_run": False, "actions": actions}
 
 
