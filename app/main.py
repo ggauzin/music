@@ -4,9 +4,9 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import db
@@ -45,6 +45,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+log = logging.getLogger("app")
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    """Tempo has one user, who is also its admin: say what broke instead of a bare 500."""
+    log.exception("%s %s failed", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": f"Server error: {type(exc).__name__}: {exc}"[:300]})
+
+
 for r in (core.public, core.router, habits.router, music.router, tidy.router, telegram.public, telegram.router):
     app.include_router(r)
 

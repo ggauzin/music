@@ -1,5 +1,6 @@
 """Find tracks you keep skipping without noticing, and take them out of rotation."""
 
+import asyncio
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
@@ -139,6 +140,28 @@ async def _own_playlists(db: AsyncSession, client: SpotifyClient) -> list[dict]:
     ]
 
 
+# playlist id -> (snapshot_id, track uris). A playlist's snapshot_id changes whenever it does, so
+# only edited playlists are read again: "Not for me" stays quick with many playlists.
+_playlist_cache: dict[str, tuple[str | None, set[str]]] = {}
+
+
+async def _playlist_contents(db: AsyncSession, client: SpotifyClient) -> list[tuple[dict, set[str]]]:
+    playlists = await _own_playlists(db, client)
+    gate = asyncio.Semaphore(6)
+
+    async def contents(pl: dict) -> set[str]:
+        snap = pl.get("snapshot_id")
+        cached = _playlist_cache.get(pl["id"])
+        if snap and cached and cached[0] == snap:
+            return cached[1]
+        async with gate:
+            uris = set(await client.playlist_item_uris(pl["id"]))
+        _playlist_cache[pl["id"]] = (snap, uris)
+        return uris
+
+    return list(zip(playlists, await asyncio.gather(*(contents(pl) for pl in playlists))))
+
+
 async def prune(
     db: AsyncSession,
     client: SpotifyClient,
@@ -179,8 +202,7 @@ async def remove_entries(
     saved = await client.library_contains(uris)
     playlist_hits: dict[str, list[dict]] = defaultdict(list)
     if include_playlists:
-        for pl in await _own_playlists(db, client):
-            contents = set(await client.playlist_item_uris(pl["id"]))
+        for pl, contents in await _playlist_contents(db, client):
             for uri in uris:
                 if uri in contents:
                     playlist_hits[uri].append({"id": pl["id"], "name": pl["name"], "uri": pl["uri"]})
@@ -227,6 +249,7 @@ async def remove_entries(
                 uri_of[p["id"]] = p["uri"]
         for pid, tids in by_playlist.items():
             await client.playlist_remove(pid, [f"spotify:track:{t}" for t in tids])
+            _playlist_cache.pop(pid, None)
             await record(tids, uri_of[pid])
     finally:
         _library_changed()

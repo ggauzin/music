@@ -226,18 +226,31 @@ class SpotifyClient:
         return await self.get(f"/tracks/{track_id}")
 
     # ---------- Library ----------
+    async def _all_pages(self, path: str, max_items: int = 10_000, **params) -> list[dict]:
+        """Every item of a paged endpoint. After the first page, the rest are fetched a few at a time
+        in parallel: a big library is ~40 pages, which takes seconds one by one."""
+        first = await self.get(path, limit=50, offset=0, **params) or {}
+        items = list(first.get("items", []))
+        total = min(first.get("total") or 0, max_items)
+        if not first.get("next") or total <= 50:
+            return items
+        gate = asyncio.Semaphore(6)
+
+        async def page(offset: int) -> list[dict]:
+            async with gate:
+                return (await self.get(path, limit=50, offset=offset, **params) or {}).get("items", [])
+
+        for rows in await asyncio.gather(*(page(o) for o in range(50, total, 50))):
+            items.extend(rows)
+        return items
+
     async def saved_tracks(self, max_items: int = 10_000) -> list[dict]:
         """All Liked Songs as [{"added_at": ..., "track": {...}}], newest first."""
-        out, offset = [], 0
-        while offset < max_items:
-            data = await self.get("/me/tracks", limit=50, offset=offset)
-            for row in (data or {}).get("items", []):
-                item = row.get("track") or row.get("item")
-                if item and item.get("id"):
-                    out.append({"added_at": row.get("added_at"), "track": item})
-            if not data or not data.get("next"):
-                break
-            offset += 50
+        out = []
+        for row in await self._all_pages("/me/tracks", max_items):
+            item = row.get("track") or row.get("item")
+            if item and item.get("id"):
+                out.append({"added_at": row.get("added_at"), "track": item})
         return out
 
     async def library_contains(self, uris: list[str]) -> dict[str, bool]:
@@ -267,16 +280,12 @@ class SpotifyClient:
             offset += 50
 
     async def playlist_item_uris(self, playlist_id: str) -> list[str]:
-        uris, offset = [], 0
-        while True:
-            data = await self.get(f"/playlists/{playlist_id}/items", limit=50, offset=offset)
-            for row in (data or {}).get("items", []):
-                item = row.get("item") or row.get("track")  # "track" for older payloads
-                if item and item.get("uri"):
-                    uris.append(item["uri"])
-            if not data or not data.get("next"):
-                return uris
-            offset += 50
+        uris = []
+        for row in await self._all_pages(f"/playlists/{playlist_id}/items"):
+            item = row.get("item") or row.get("track")  # "track" for older payloads
+            if item and item.get("uri"):
+                uris.append(item["uri"])
+        return uris
 
     async def create_playlist(self, name: str, description: str = "", public: bool = False) -> dict:
         return await self.request(
