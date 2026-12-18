@@ -6,12 +6,22 @@ It does not have its own recommendation engine. Candidates come from **Last.fm**
 
 ## Tempo dashboard
 
-Start the API and open [Tempo](http://127.0.0.1:8000/). The dashboard ships with the Python package and Docker image. There is no separate frontend build.
+A calm, dark-green space for your music. Start the server and open [Tempo](http://127.0.0.1:8000/). It ships with the Python package and Docker image, with no separate frontend build.
 
-- Explore sample listening data before signing in. Demo goals reset on reload.
-- Choose **Connect** and enter the server's `API_KEY` to see your own data. The dashboard keeps the key in tab session storage and sends it in the `X-API-Key` header, including for live playback. Sign out from the account menu to clear it.
-- Switch between listening time and plays over 7, 14, 30 or 90 calendar days. Hover, touch or use arrow keys to explore the chart and heatmap. Streaks and active goals always show current progress.
-- Filter **History** by play outcome. In **Goals**, add a target or select a goal to edit or remove it. Enter skip limits as percentages.
+- **Now** (landing page): the playing track with previous / play-pause / next and a big **Not for me** button, which removes the track from Liked Songs (and your own playlists) and skips it. Below it is **Just skipped**, so you can remove the track you skipped a moment ago with one tap.
+- **Tidy up**: tracks you keep skipping, one card at a time, each with why it's suggested (skips, early skips, streak, skip score). Remove (`R`), Keep (`K`), Not now (`N`), play it (`Space`), undo (`U`). On a phone, swipe left to remove and right to keep. Press `L` for a list with bulk select. **Removed** shows everything taken out, with Restore.
+- **Library**: all your Liked Songs with your own stats. Search and sort by most skipped, never played, recently played or recently added, and remove or keep from there.
+- **Insights**: the listening overview, history and goals.
+- A mini player with **Not for me** stays at the bottom of every page. Press `D` anywhere to remove the current track and skip it, and `?` to see all shortcuts.
+- Removals wait 5 seconds before reaching Spotify, so an undo in that time changes nothing there. Every removal is copied to a "Skipped Archive" playlist and can be restored later. A restored track is marked Keep.
+- **Also from my playlists** decides whether removals also take the track out of playlists you own.
+- Without an API key, the dashboard runs in demo mode with sample data. Choose **Connect** and enter the server's `API_KEY` to use your own. Tick **Remember on this device** on a phone so you don't have to enter it again.
+
+### Using it from your phone (LAN)
+
+`python -m app` listens on `0.0.0.0:8000` (set `HOST` and `PORT` to change it) and prints the address to open on other devices, such as `http://192.168.1.20:8000`. The account menu shows the same address. On Windows, allow Python through the firewall for private networks when asked.
+
+Connect Spotify once from the computer running Tempo, at `http://127.0.0.1:8000`, because Spotify only accepts plain-http redirects to loopback addresses. After that, every device on your network can use it. Anyone on your network still needs the API key.
 
 ## What it does
 
@@ -31,12 +41,14 @@ Start the API and open [Tempo](http://127.0.0.1:8000/). The dashboard ships with
 cp .env.example .env    # fill in at least API_KEY, SPOTIFY_CLIENT_ID/SECRET
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-uvicorn app.main:app --reload
+python -m app           # or: uvicorn app.main:app --reload (this machine only)
 ```
+
+On Windows, run `.\start.ps1` instead.
 
 Or with Postgres: `docker compose up --build`.
 
-1. **Spotify** — create an app at <https://developer.spotify.com/dashboard> and register `{PUBLIC_BASE_URL}/auth/spotify/callback`. For local use set both `PUBLIC_BASE_URL` and `FRONTEND_URL` to `http://127.0.0.1:8000`, then open that address, choose **Connect**, and select **Connect Spotify**. If upgrading from a standalone frontend, update the old `FRONTEND_URL` in your existing environment to point to the dashboard. Use HTTPS when hosting remotely.
+1. **Spotify** — create an app at <https://developer.spotify.com/dashboard> and register `{PUBLIC_BASE_URL}/auth/spotify/callback` (for local use, exactly `http://127.0.0.1:8000/auth/spotify/callback`). For local use set both `PUBLIC_BASE_URL` and `FRONTEND_URL` to `http://127.0.0.1:8000`, then open that address, choose **Connect**, and select **Connect Spotify**. If upgrading from a standalone frontend, update the old `FRONTEND_URL` in your existing environment to point to the dashboard. Use HTTPS when hosting remotely.
 2. **Telegram** (optional): create a bot with @BotFather and send it any message. Put the token and your chat id in `.env`, then call `POST /api/v1/telegram/test`. Long polling is the default, so no public URL is needed.
 3. **Last.fm / ListenBrainz** (optional, but they make recommendations much better): add the keys. Deezer works without one.
 
@@ -59,6 +71,13 @@ GET  /api/v1/stats/heatmap                  7×24 minutes grid
 GET  /api/v1/stats/streaks
 GET  /api/v1/goals  ·  POST /api/v1/goals {kind, target}  ·  DELETE /api/v1/goals/{id}
 GET  /api/v1/recommendations?status=pending|accepted|graduated|dropped|rejected|all
+GET  /api/v1/library/tracks?sort=skip|recent|added|stale&q=   Liked Songs with your stats
+POST /api/v1/tracks/remove {track_ids, include_playlists}       remove (archived, undoable)
+POST /api/v1/tracks/keep {track_ids}                            never suggest these again
+POST /api/v1/removals/restore {removal_ids}                     undo several removals
+POST /api/v1/now-playing/dislike {skip}                         "Not for me"
+POST /api/v1/player/{play|pause|next|previous}  ·  POST /api/v1/player/play-track {track_id}
+GET  /api/v1/plays/recent-skips?limit=5
 POST /api/v1/recommendations/generate
 POST /api/v1/recommendations/accept {ids}   → Discovery Inbox playlist
 POST /api/v1/recommendations/reject {ids}

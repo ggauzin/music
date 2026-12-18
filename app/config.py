@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     frontend_url: str = "http://127.0.0.1:8000"
     timezone: str = "UTC"
     enable_background_jobs: bool = True
+    host: str = "0.0.0.0"  # 0.0.0.0 = reachable from other devices on your network; 127.0.0.1 = this machine only
+    port: int = 8000
 
     # Spotify
     spotify_client_id: str = ""

@@ -1,0 +1,10 @@
+{
+  "name": "Tempo",
+  "short_name": "Tempo",
+  "description": "A calm space for your music: listen, tidy up, keep what you love.",
+  "start_url": "/#now",
+  "display": "standalone",
+  "background_color": "#07110d",
+  "theme_color": "#0b1813",
+  "icons": [{ "src": "/assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
