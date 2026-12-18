@@ -1,5 +1,7 @@
 """Run the server: `python -m app`. Binds to HOST (default 0.0.0.0, so phones on your Wi-Fi can open it)."""
 
+import os
+
 import uvicorn
 
 from app.config import get_settings
@@ -13,6 +15,7 @@ def main() -> None:
     for url in lan_urls(s.host, s.port):
         print(f"  On your network: {url}")
     print("  Connect Spotify from this computer (127.0.0.1): Spotify only allows http redirects to loopback.\n")
+    os.environ["TEMPO_LISTEN_HOST"] = s.host
     uvicorn.run("app.main:app", host=s.host, port=s.port, proxy_headers=False)
 
 

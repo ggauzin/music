@@ -42,19 +42,36 @@ async function api(path, method = 'GET', body, token = key, extra = {}) {
   return response.status === 204 ? null : response.json()
 }
 
-const server = {
-  candidates: () => api('skips/candidates'),
-  library: params => api('library/tracks?' + new URLSearchParams(params)),
-  remove: async (ids, playlists, keepalive) => (await api('tracks/remove', 'POST',
-    { track_ids: ids, include_playlists: playlists }, key, { keepalive })).removed,
-  keep: (ids, keep = true) => api('tracks/keep?keep=' + keep, 'POST', { track_ids: ids }),
-  restore: ids => api('removals/restore', 'POST', { removal_ids: ids }),
-  removals: () => api('skips/removals'),
-  recentSkips: () => api('plays/recent-skips?limit=5'),
-  dislike: playlists => api('now-playing/dislike', 'POST', { skip: true, include_playlists: playlists }),
-  player: action => api('player/' + action, 'POST'),
-  playTrack: id => api('player/play-track', 'POST', { track_id: id }),
+const chunked = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
+
+// Bound to one API key, so an action always finishes (or is undone) on the server it started on.
+const serverFor = token => {
+  const call = (path, method, body, extra) => api(path, method, body, token, extra)
+  return {
+    candidates: () => call('skips/candidates'),
+    library: params => call('library/tracks?' + new URLSearchParams(params)),
+    remove: async (ids, playlists, keepalive) => {
+      const out = []
+      for (const part of chunked(ids, 500))
+        out.push(...(await call('tracks/remove', 'POST', { track_ids: part, include_playlists: playlists }, { keepalive })).removed)
+      return out
+    },
+    keep: async (ids, keep = true) => {
+      for (const part of chunked(ids, 500)) await call('tracks/keep?keep=' + keep, 'POST', { track_ids: part })
+    },
+    restore: async ids => {
+      const restored = []
+      for (const part of chunked(ids, 1000)) restored.push(...(await call('removals/restore', 'POST', { removal_ids: part })).restored)
+      return { restored }
+    },
+    removals: () => call('skips/removals'),
+    recentSkips: () => call('plays/recent-skips?limit=5'),
+    dislike: (playlists, trackId) => call('now-playing/dislike', 'POST', { skip: true, include_playlists: playlists, track_id: trackId }),
+    player: action => call('player/' + action, 'POST'),
+    playTrack: id => call('player/play-track', 'POST', { track_id: id }),
+  }
 }
+let server = Object.assign(serverFor(key), { token: key })
 const backend = () => key ? server : demo
 
 // ---------- toast with undo ----------
@@ -72,25 +89,42 @@ $('#toast').onpointerleave = $('#toast').onfocusout = () => { toastPaused = fals
 const fail = error => toast(esc(error.message || String(error)))
 
 // ---------- removals: optimistic, batched for 5 s so undo is free ----------
-const undoStack = []   // undo stack: {kind, tracks, ids, removalIds, pending, source, index}
-let pending = [], flushTimer
+const undoStack = []   // undo stack: {kind, tracks, ids, removalIds, pending, via, playlists, due, source, index}
+const GRACE_MS = 5000
+let pending = [], flushTimer, flushing = Promise.resolve()
 let session = { removed: 0, kept: 0 }
+const pendingIds = () => new Set(pending.flatMap(a => a.ids))
 
+// Each removal waits its full grace period; the timer fires for the oldest one.
 function scheduleFlush() {
   clearTimeout(flushTimer)
-  if (pending.length >= 5) return flush()
-  flushTimer = setTimeout(flush, 5000)
+  if (!pending.length) return
+  flushTimer = setTimeout(() => flush(false, true), Math.max(0, Math.min(...pending.map(a => a.due)) - Date.now()))
 }
 
-async function flush(keepalive = false) {
+// Flushes run one after another, so awaiting flush() means everything queued so far has reached the server.
+function flush(keepalive = false, dueOnly = false) {
   clearTimeout(flushTimer)
-  const batch = pending
-  pending = []
-  if (!batch.length) return
+  const ready = dueOnly ? pending.filter(a => a.due <= Date.now()) : pending
+  pending = pending.filter(a => !ready.includes(a))
+  for (const a of ready) a.pending = false
+  // Group by where and how each action was made: its server (or demo) and its playlist setting.
+  const groups = new Map()
+  for (const a of ready) {
+    const k = groups.get(a.via)?.get(a.playlists) ?? []
+    if (!groups.has(a.via)) groups.set(a.via, new Map())
+    groups.get(a.via).set(a.playlists, [...k, a])
+  }
+  const jobs = [...groups].flatMap(([via, byPref]) => [...byPref].map(([playlists, batch]) => () => send(via, playlists, batch, keepalive)))
+  flushing = flushing.then(() => Promise.all(jobs.map(job => job())))
+  scheduleFlush()
+  return flushing
+}
+
+async function send(via, playlists, batch, keepalive) {
   const ids = batch.flatMap(a => a.ids)
-  for (const a of batch) a.pending = false
   try {
-    const removed = await (key ? server.remove(ids, prefs.playlists, keepalive) : demo.remove(ids, prefs.playlists))
+    const removed = await via.remove(ids, playlists, keepalive)
     for (const a of batch) {
       a.removalIds = removed.filter(r => a.ids.includes(r.track_id)).flatMap(r => r.removal_ids)
       a.result = removed.filter(r => a.ids.includes(r.track_id))
@@ -108,11 +142,13 @@ async function flush(keepalive = false) {
     fail(error)
   }
 }
+// Leaving the page can't wait for the grace period.
 addEventListener('pagehide', () => flush(true))
 document.addEventListener('visibilitychange', () => { if (document.hidden) flush(true) })
 
 function removeTracks(tracks, source, index) {
-  const action = { kind: 'remove', tracks, ids: tracks.map(t => t.track_id), pending: true, source, index }
+  const action = { kind: 'remove', tracks, ids: tracks.map(t => t.track_id), pending: true, source, index,
+    via: backend(), playlists: prefs.playlists, due: Date.now() + GRACE_MS }
   undoStack.push(action)
   pending.push(action)
   session.removed += tracks.length
@@ -124,13 +160,22 @@ function removeTracks(tracks, source, index) {
 }
 
 async function keepTracks(tracks, source, index) {
-  const action = { kind: 'keep', tracks, ids: tracks.map(t => t.track_id), source, index }
+  // Remember which tracks were already kept, so undo only un-keeps the ones this action changed.
+  const fresh = tracks.filter(t => !t.protected)
+  const action = { kind: 'keep', tracks, ids: tracks.map(t => t.track_id), fresh, source, index, via: backend() }
   undoStack.push(action)
   session.kept += tracks.length
   for (const t of tracks) t.protected = true
   toast(tracks.length > 1 ? `Keeping ${tracks.length} tracks` : `Keeping <b>${esc(tracks[0].name)}</b>. It won’t be suggested again.`, true)
   navigator.vibrate?.(10)
-  try { await backend().keep(action.ids, true) } catch (error) { fail(error) }
+  try { await action.via.keep(action.ids, true) } catch (error) {
+    for (const t of fresh) t.protected = false
+    const i = undoStack.indexOf(action)
+    if (i >= 0) undoStack.splice(i, 1)
+    session.kept -= tracks.length
+    putBack(action)
+    fail(error)
+  }
 }
 
 async function undo() {
@@ -139,21 +184,23 @@ async function undo() {
   try {
     if (action.kind === 'remove' && action.pending) {
       pending = pending.filter(a => a !== action)
+      scheduleFlush()
       session.removed -= action.tracks.length
       toast(`Kept <b>${esc(action.tracks[0].name)}</b>${action.tracks.length > 1 ? ' and ' + (action.tracks.length - 1) + ' more' : ''}. Nothing was changed.`)
     } else if (action.kind === 'remove' || action.kind === 'dislike') {
       if (!action.removalIds) { undoStack.push(action); return toast('Still saving. Try again in a moment.') }
       // Tracks that were already gone from Liked Songs and playlists have nothing to restore.
-      if (action.removalIds.length) await backend().restore(action.removalIds)
+      if (action.removalIds.length) await action.via.restore(action.removalIds)
       session.removed -= action.tracks.length
       const n = action.tracks.length
       if (action.removalIds.length) for (const t of action.tracks) t.protected = true
       toast(`Restored <b>${esc(action.tracks[0].name)}</b>${n > 1 ? ' and ' + (n - 1) + ' more' : ''}${
         action.removalIds.length ? ` and marked ${n > 1 ? 'them' : 'it'} Keep` : ''}.`)
     } else if (action.kind === 'keep') {
-      await backend().keep(action.ids, false)
+      const ids = action.fresh.map(t => t.track_id)
+      if (ids.length) await action.via.keep(ids, false)
       session.kept -= action.tracks.length
-      for (const t of action.tracks) t.protected = false
+      for (const t of action.fresh) t.protected = false
       toast('Undone.')
     }
     putBack(action)
@@ -257,11 +304,12 @@ async function dislike() {
   const track = now
   document.querySelectorAll('[data-action=dislike]').forEach(b => { b.disabled = true; b.classList.add('flash') })
   try {
-    const result = await backend().dislike(prefs.playlists)
+    const via = backend()
+    const result = await via.dislike(prefs.playlists, track.track_id)
     const removed = result.removed
     disliked = { id: track.track_id, at: Date.now() }
     if (removed?.removal_ids?.length) {
-      undoStack.push({ kind: 'dislike', tracks: [track], ids: [track.track_id], removalIds: removed.removal_ids, source: 'player' })
+      undoStack.push({ kind: 'dislike', tracks: [track], ids: [track.track_id], removalIds: removed.removal_ids, source: 'player', via })
       session.removed++
       toast(`Removed <b>${esc(track.name)}</b> and skipped${track.protected ? ' (it was marked Keep)' : ''}`, true)
     } else toast(`Skipped <b>${esc(track.name)}</b>. It wasn’t in your Liked Songs or playlists.`)
@@ -323,8 +371,10 @@ async function renderNow(quiet = false) {
     </div>`
   if (!quiet) updatePlayer(key ? now : demo.now(), key ? lastPoll : Date.now())
   try {
-    const [skipped, data] = await Promise.all([backend().recentSkips(), quiet && stats ? stats : loadStats()])
+    const [recent, data] = await Promise.all([backend().recentSkips(), quiet && stats ? stats : loadStats()])
     if (id !== generation) return
+    const waiting = pendingIds()
+    const skipped = recent.filter(t => !waiting.has(t.track_id))
     stats = data
     $('#skipped').innerHTML = `<div class="row"><h2>Just skipped</h2><small>still in your music</small></div>
       ${skipped.length ? skipped.map(t => `<div class="trow compact" data-id="${esc(t.track_id)}">
@@ -354,10 +404,10 @@ async function loadTidy() {
   const id = generation
   page.innerHTML = '<p class="empty" role="status">Finding tracks you keep skipping…</p>'
   try {
-    await flush()  // so tracks waiting to be removed don't come back as candidates
     const list = await backend().candidates()
     if (id !== generation) return
-    tidy.queue = list.filter(t => !t.protected)
+    const waiting = pendingIds()  // tracks still in their undo window shouldn't come back
+    tidy.queue = list.filter(t => !t.protected && !waiting.has(t.track_id))
     tidy.index = 0
     tidy.selected.clear()
     candidateCount = tidy.queue.length
@@ -502,10 +552,10 @@ async function loadLibrary(reset = true, refresh = false) {
     $('#lib-list').innerHTML = '<p class="empty" role="status">Loading your Liked Songs… (the first load can take a few seconds)</p>'
   }
   try {
-    if (reset) await flush()  // so tracks waiting to be removed don't show up again
     const data = await backend().library({ sort: lib.sort, q: lib.q, offset: lib.items.length, limit: 50, ...(refresh ? { refresh: true } : {}) })
     if (id !== generation || request !== lib.request) return
-    lib.items.push(...data.items)
+    const waiting = pendingIds()  // tracks still in their undo window stay hidden
+    lib.items.push(...data.items.filter(t => !waiting.has(t.track_id)))
     lib.total = data.total
     renderLibraryRows()
   } catch (error) {
@@ -621,6 +671,12 @@ async function listen(signal) {
 
 async function start(status = null) {
   const id = ++generation
+  if (server.token !== key) {
+    flush()  // pending removals still go to the backend they were made on
+    undoStack.length = 0  // undo never crosses from demo to a real account, or between servers
+    server = serverFor(key)
+    server.token = key
+  }
   stream?.abort()
   clearTimeout(refreshTimer)
   account = now = null

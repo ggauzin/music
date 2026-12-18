@@ -43,7 +43,7 @@ class TidySpotify(FakeSpotify):
         await self._player("play_uris", uris)
 
     async def currently_playing(self):
-        return None
+        return {"item": self.playing} if getattr(self, "playing", None) else None
 
 
 @pytest.fixture(autouse=True)
@@ -161,12 +161,8 @@ async def test_recent_skips_dedupes_and_hides_removed(client, db, spotify):
 async def test_dislike_now_playing_skips_and_removes(client, spotify):
     assert (await client.post("/api/v1/now-playing/dislike", headers=H)).status_code == 409
 
-    from tests.conftest import snap
-
-    from datetime import datetime, timezone
-
-    tracker.machine.update(snap(track_item("b", "Meh")), datetime.now(timezone.utc))
-    r = await client.post("/api/v1/now-playing/dislike", headers=H, json={"skip": True})
+    spotify.playing = track_item("b", "Meh")
+    r = await client.post("/api/v1/now-playing/dislike", headers=H, json={"skip": True, "track_id": "b"})
     assert r.status_code == 200
     assert r.json()["removed"]["track_id"] == "b" and r.json()["skipped"]
     assert ("next",) in spotify.calls
@@ -195,11 +191,43 @@ async def test_not_connected_is_a_friendly_409(client):
     assert r.status_code == 409 and r.json()["detail"] == "Spotify is not connected yet."
 
 
+async def test_no_lan_urls_when_only_listening_on_loopback(client, monkeypatch):
+    monkeypatch.delenv("TEMPO_LISTEN_HOST", raising=False)
+    assert (await client.get("/api/v1/auth/status", headers=H)).json()["lan_urls"] == []
+
+
 async def test_status_reports_lan_and_prune_settings(client):
     s = (await client.get("/api/v1/auth/status", headers=H)).json()
     assert isinstance(s["lan_urls"], list)
     assert s["spotify_login_origin"] == "http://127.0.0.1:8000"
     assert s["prune"] == {"min_plays": 4, "threshold": 0.7}
+
+
+async def test_dislike_refuses_when_the_song_already_changed(client, spotify):
+    # The dashboard still shows "a", but Spotify has moved on to "b": remove nothing, skip nothing.
+    spotify.playing = track_item("b", "Meh")
+    r = await client.post("/api/v1/now-playing/dislike", headers=H, json={"track_id": "a"})
+    assert r.status_code == 409 and "nothing was removed" in r.json()["detail"]
+    assert ("next",) not in spotify.calls
+    assert {"spotify:track:a", "spotify:track:b"} <= spotify.saved
+
+
+async def test_partial_failure_keeps_undo_records_for_what_was_removed(client, db, spotify):
+    from sqlalchemy import select
+
+    from app.models import Removal
+
+    async def broken_playlist_remove(pid, uris):
+        raise SpotifyError(500, "playlist down")
+
+    spotify.playlist_remove = broken_playlist_remove
+    r = await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["b"]})
+    assert r.status_code == 502
+    # Liked Songs removal went through and was archived first, so it can still be undone.
+    assert "spotify:track:b" not in spotify.saved
+    assert "spotify:track:b" in spotify.playlists["managed-archive_playlist_id"]
+    rows = (await db.execute(select(Removal))).scalars().all()
+    assert [(x.track_id, x.removed_from) for x in rows] == [("b", "library")]
 
 
 def test_lan_urls():
@@ -249,7 +277,8 @@ async def test_keep_counts_each_track_once(client, spotify):
     assert r.json() == {"kept": 1}
 
 
-async def test_status_lan_urls_use_the_port_being_served():
+async def test_status_lan_urls_use_the_port_being_served(monkeypatch):
+    monkeypatch.setenv("TEMPO_LISTEN_HOST", "0.0.0.0")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t:8021") as c:
         s = (await c.get("/api/v1/auth/status", headers=H)).json()
     assert all(u.endswith(":8021") for u in s["lan_urls"])

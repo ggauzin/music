@@ -13,7 +13,6 @@ from app.models import Play, PlayOutcome, Removal
 from app.security import require_api_key
 from app.services import tidy
 from app.services.spotify import SpotifyError, SpotifyNotConnected, get_spotify
-from app.services.tracker import tracker
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key)], tags=["tidy"])
 
@@ -51,6 +50,7 @@ class RemovalIds(BaseModel):
 class DislikeIn(BaseModel):
     skip: bool = True
     include_playlists: bool = True
+    track_id: str | None = None  # the track the dashboard shows; refused if Spotify has moved on
 
 
 class PlayTrackIn(BaseModel):
@@ -94,16 +94,16 @@ async def restore_removals(body: RemovalIds, db: AsyncSession = Depends(get_db))
 async def dislike_now_playing(body: DislikeIn | None = None, db: AsyncSession = Depends(get_db)) -> dict:
     """"Not for me": remove what's playing now and skip to the next track."""
     body = body or DislikeIn()
-    current = tracker.machine.now_playing()
-    if not current:
-        snapshot = await spotify_call(get_spotify().currently_playing)
-        item = (snapshot or {}).get("item")
-        if not item or item.get("type", "track") != "track":
-            raise HTTPException(409, "Nothing is playing right now.")
-        if not item.get("id") or item.get("is_local"):
-            raise HTTPException(409, "Local files can't be removed from here.")
-        current = {"track_id": item["id"]}
-    track_id = current["track_id"]
+    # Ask Spotify, not the tracker's last poll: that can be a few seconds old.
+    snapshot = await spotify_call(get_spotify().currently_playing)
+    item = (snapshot or {}).get("item")
+    if not item or item.get("type", "track") != "track":
+        raise HTTPException(409, "Nothing is playing right now.")
+    if not item.get("id") or item.get("is_local"):
+        raise HTTPException(409, "Local files can't be removed from here.")
+    if body.track_id and body.track_id != item["id"]:
+        raise HTTPException(409, "The song changed before that reached Spotify, so nothing was removed. Try again.")
+    track_id = item["id"]
     if body.skip:
         await spotify_call(get_spotify().skip_next, player=True)
     removed = await spotify_call(lambda: tidy.remove_tracks(db, get_spotify(), [track_id], body.include_playlists))
