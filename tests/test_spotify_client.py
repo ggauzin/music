@@ -75,3 +75,21 @@ async def test_retries_on_429(db, monkeypatch):
     )
     async with httpx.AsyncClient() as http:
         assert await SpotifyClient(http=http).currently_playing() is None
+
+
+@respx.mock
+async def test_saved_tracks_reads_every_page_in_order(db):
+    await connect(db)
+    total = 137
+
+    def page(request):
+        offset = int(request.url.params["offset"])
+        items = [{"added_at": "x", "track": {"id": f"t{i}"}} for i in range(offset, min(offset + 50, total))]
+        nxt = "more" if offset + 50 < total else None
+        return httpx.Response(200, json={"items": items, "total": total, "next": nxt})
+
+    route = respx.get("https://api.spotify.com/v1/me/tracks").mock(side_effect=page)
+    async with httpx.AsyncClient() as http:
+        rows = await SpotifyClient(http=http).saved_tracks()
+    assert [r["track"]["id"] for r in rows] == [f"t{i}" for i in range(total)]
+    assert route.call_count == 3

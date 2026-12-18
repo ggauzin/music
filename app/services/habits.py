@@ -2,13 +2,12 @@
 
 import math
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
+from app.tz import local_tz
 from app.models import Artist, Goal, Play, PlayOutcome, Recommendation, Track
 
 SESSION_GAP = timedelta(minutes=20)
@@ -22,8 +21,8 @@ GOAL_KINDS = {
 }
 
 
-def tz() -> ZoneInfo:
-    return ZoneInfo(get_settings().timezone)
+def tz() -> tzinfo:
+    return local_tz()
 
 
 def _aware(dt: datetime) -> datetime:

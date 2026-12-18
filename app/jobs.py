@@ -4,12 +4,12 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
 from app import db as dbmod
 from app.config import get_settings
+from app.tz import local_tz
 from app.kv import kv_get, kv_set
 from app.models import Feed, Play, PlayOutcome
 from app.services import discovery, feeds, habits, skips
@@ -38,7 +38,7 @@ async def every(seconds: float, fn: Callable[[], Awaitable], initial_delay: floa
 
 async def daily_at(hour: int, minute: int, fn: Callable[[], Awaitable], weekday: int | None = None) -> None:
     """Run fn every day (or on one weekday, Monday=0) at a local time."""
-    tz = ZoneInfo(get_settings().timezone)
+    tz = local_tz()
     while True:
         now = datetime.now(tz)
         nxt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)

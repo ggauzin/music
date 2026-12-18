@@ -282,3 +282,56 @@ async def test_status_lan_urls_use_the_port_being_served(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t:8021") as c:
         s = (await c.get("/api/v1/auth/status", headers=H)).json()
     assert all(u.endswith(":8021") for u in s["lan_urls"])
+
+
+async def test_unchanged_playlists_are_not_read_again(client, spotify):
+    from app.services import skips
+
+    skips._playlist_cache.clear()
+    reads = []
+    original = spotify.playlist_item_uris
+
+    async def counted(pid):
+        reads.append(pid)
+        return await original(pid)
+
+    async def playlists():
+        return [{"id": "p1", "name": "PL p1", "uri": "spotify:playlist:p1", "owner": {"id": "me"}, "snapshot_id": "s1"}]
+
+    spotify.playlist_item_uris = counted
+    spotify.my_playlists = playlists
+    await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["c"]})  # not in p1
+    await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["c"]})
+    assert reads == ["p1"]  # second removal used the cached contents (same snapshot)
+    r = await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["b"]})
+    assert "spotify:playlist:p1" in r.json()["removed"][0]["removed_from"]
+    # Editing p1 dropped it from the cache, so the next removal reads it again.
+    await client.post("/api/v1/tracks/remove", headers=H, json={"track_ids": ["a"]})
+    assert reads == ["p1", "p1"]
+    skips._playlist_cache.clear()
+
+
+def test_missing_time_zone_database_falls_back(monkeypatch):
+    from app import tz
+
+    tz._zone.cache_clear()
+    zone = tz._zone("Not/AZone")
+    assert zone is not None and zone.utcoffset(None) is not None
+    tz._zone.cache_clear()
+
+
+async def test_unexpected_errors_say_what_broke(spotify):
+    from app.services import tidy as tidy_mod
+
+    async def boom(*a, **k):
+        raise RuntimeError("database is locked")
+
+    original = tidy_mod.library_view
+    tidy_mod.library_view = boom
+    try:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            r = await c.get("/api/v1/library/tracks", headers=H)
+    finally:
+        tidy_mod.library_view = original
+    assert r.status_code == 500 and r.json()["detail"] == "Server error: RuntimeError: database is locked"

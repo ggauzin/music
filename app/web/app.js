@@ -287,11 +287,25 @@ async function control(action) {
   if (action === 'toggle') action = now?.is_playing ? 'pause' : 'play'
   if (now && (action === 'pause' || action === 'play')) updatePlayer({ ...now, is_playing: action === 'play',
     progress_ms: Math.min(now.duration_ms, now.progress_ms + (now.is_playing ? Date.now() - lastPoll : 0)) })
+  const before = now?.track_id
   try {
     await backend().player(action)
-    if (key) setTimeout(() => api('playback/poll', 'POST').then(r => updatePlayer(r.now_playing)).catch(() => {}), 450)
+    if (key) settle(np => action === 'play' || action === 'pause' ? np?.is_playing === (action === 'play') : np?.track_id !== before)
     else updatePlayer(demo.now())
   } catch (error) { fail(error) }
+}
+
+// Spotify takes a moment to report a change. Poll quickly until it does (or ~3 s pass),
+// so the player updates in well under a second instead of waiting for the next regular poll.
+async function settle(changed = () => true) {
+  for (const wait of [250, 350, 500, 700, 1000]) {
+    await new Promise(resolve => setTimeout(resolve, wait))
+    try {
+      const r = await api('playback/poll', 'POST')
+      updatePlayer(r.now_playing)
+      if (changed(r.now_playing)) return
+    } catch { return }
+  }
 }
 
 let disliking = false, disliked = { id: null, at: 0 }
@@ -305,7 +319,11 @@ async function dislike() {
   document.querySelectorAll('[data-action=dislike]').forEach(b => { b.disabled = true; b.classList.add('flash') })
   try {
     const via = backend()
-    const result = await via.dislike(prefs.playlists, track.track_id)
+    toast(`Removing <b>${esc(track.name)}</b>…`)
+    const request = via.dislike(prefs.playlists, track.track_id)
+    // The server skips first, then removes: show the next song while the removal finishes.
+    if (key) settle(np => np?.track_id !== track.track_id)
+    const result = await request
     const removed = result.removed
     disliked = { id: track.track_id, at: Date.now() }
     if (removed?.removal_ids?.length) {
@@ -315,7 +333,6 @@ async function dislike() {
     } else toast(`Skipped <b>${esc(track.name)}</b>. It wasn’t in your Liked Songs or playlists.`)
     navigator.vibrate?.(15)
     if (!key) updatePlayer(demo.now())
-    else setTimeout(() => api('playback/poll', 'POST').then(r => updatePlayer(r.now_playing)).catch(() => {}), 600)
     refreshCounts()
     if (current().route === 'now') renderNow(true)
   } catch (error) { fail(error) }
@@ -329,7 +346,7 @@ async function playTrack(id) {
   try {
     await backend().playTrack(id)
     if (!key) updatePlayer(demo.now())
-    else setTimeout(() => api('playback/poll', 'POST').then(r => updatePlayer(r.now_playing)).catch(() => {}), 500)
+    else settle(np => np?.track_id === id)
   } catch (error) { fail(error) }
 }
 
@@ -370,30 +387,42 @@ async function renderNow(quiet = false) {
       <div id="week" class="week"></div>
     </div>`
   if (!quiet) updatePlayer(key ? now : demo.now(), key ? lastPoll : Date.now())
-  try {
-    const [recent, data] = await Promise.all([backend().recentSkips(), quiet && stats ? stats : loadStats()])
-    if (id !== generation) return
-    const waiting = pendingIds()
-    const skipped = recent.filter(t => !waiting.has(t.track_id))
-    stats = data
-    $('#skipped').innerHTML = `<div class="row"><h2>Just skipped</h2><small>still in your music</small></div>
-      ${skipped.length ? skipped.map(t => `<div class="trow compact" data-id="${esc(t.track_id)}">
-        <button class="art-btn small" data-play="${esc(t.track_id)}" aria-label="Play ${esc(t.name)}">${cover(t)}<span class="play-badge">${icon('playfill')}</span></button>
-        <div class="song"><strong>${esc(t.name)}</strong><span>${esc(artists(t))} · ${t.outcome === 'early_skip' ? 'skipped at ' + Math.round(t.played_ms / 1000) + 's' : 'skipped'} · ${ago(t.started_at)}</span></div>
-        <button class="ghost remove" data-remove="${esc(t.track_id)}" aria-label="Remove ${esc(t.name)}" title="Remove">${icon('tidy')}</button>
-      </div>`).join('') : empty('No skips lately. Nice.')}`
-    skippedCache = skipped
-    const s = stats.summary
-    const hours = Math.floor(s.minutes / 60), mins = Math.round(s.minutes % 60)
-    $('#week').innerHTML = [
-      ['history', 'This week', hours ? `${hours}h ${mins}m` : `${mins}m`],
-      ['fire', 'Streak', stats.streak.current + (stats.streak.current === 1 ? ' day' : ' days')],
-      ['skip', 'Skip rate', percent(s.skip_rate)],
-      ['artist', 'New artists', number(s.new_artists)],
-    ].map(([sym, label, value]) => `<a class="stat" href="#insights">${icon(sym)}<span>${label}</span><strong>${value}</strong></a>`).join('')
-  } catch (error) {
-    if (id === generation && $('#skipped')) $('#skipped').innerHTML = `<div class="row"><h2>Just skipped</h2></div><p class="empty">${esc(error.message)}</p>`
-  }
+  // The two cards load separately, so one failing never blanks the other.
+  const skippedCard = (async () => {
+    try {
+      const recent = await backend().recentSkips()
+      if (id !== generation || !$('#skipped')) return
+      const waiting = pendingIds()
+      const skipped = recent.filter(t => !waiting.has(t.track_id))
+      $('#skipped').innerHTML = `<div class="row"><h2>Just skipped</h2><small>still in your music</small></div>
+        ${skipped.length ? skipped.map(t => `<div class="trow compact" data-id="${esc(t.track_id)}">
+          <button class="art-btn small" data-play="${esc(t.track_id)}" aria-label="Play ${esc(t.name)}">${cover(t)}<span class="play-badge">${icon('playfill')}</span></button>
+          <div class="song"><strong>${esc(t.name)}</strong><span>${esc(artists(t))} · ${t.outcome === 'early_skip' ? 'skipped at ' + Math.round(t.played_ms / 1000) + 's' : 'skipped'} · ${ago(t.started_at)}</span></div>
+          <button class="ghost remove" data-remove="${esc(t.track_id)}" aria-label="Remove ${esc(t.name)}" title="Remove">${icon('tidy')}</button>
+        </div>`).join('') : empty('No skips lately. Nice.')}`
+      skippedCache = skipped
+    } catch (error) {
+      if (id === generation && $('#skipped')) $('#skipped').innerHTML = `<div class="row"><h2>Just skipped</h2></div><p class="empty">${esc(error.message)}</p>`
+    }
+  })()
+  const weekCard = (async () => {
+    try {
+      const data = quiet && stats ? stats : await loadStats()
+      if (id !== generation || !$('#week')) return
+      stats = data
+      const s = stats.summary
+      const hours = Math.floor(s.minutes / 60), mins = Math.round(s.minutes % 60)
+      $('#week').innerHTML = [
+        ['history', 'This week', hours ? `${hours}h ${mins}m` : `${mins}m`],
+        ['fire', 'Streak', stats.streak.current + (stats.streak.current === 1 ? ' day' : ' days')],
+        ['skip', 'Skip rate', percent(s.skip_rate)],
+        ['artist', 'New artists', number(s.new_artists)],
+      ].map(([sym, label, value]) => `<a class="stat" href="#insights">${icon(sym)}<span>${label}</span><strong>${value}</strong></a>`).join('')
+    } catch (error) {
+      if (id === generation && $('#week')) $('#week').innerHTML = `<p class="empty">Stats unavailable: ${esc(error.message)}</p>`
+    }
+  })()
+  await Promise.all([skippedCard, weekCard])
 }
 let skippedCache = []
 

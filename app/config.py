@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # Spotify
     spotify_client_id: str = ""
     spotify_client_secret: str = ""
-    spotify_poll_interval_playing: float = 3.0
+    spotify_poll_interval_playing: float = 2.0
     spotify_poll_interval_idle: float = 15.0
     discovery_playlist_name: str = "Discovery Inbox"
     archive_playlist_name: str = "Skipped Archive"
